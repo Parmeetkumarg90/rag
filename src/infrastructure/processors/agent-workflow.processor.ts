@@ -51,15 +51,18 @@ export class AgentWorkflowProcessor {
   /**
    * Builds the LangGraph Multi-Agent topology
    */
-  private setupMultiAgentGraph() {
-    // 1. Supervisor Agent (Router)
-    const supervisorNode = async (state: MultiAgentState) => {
-      const apiKey = this.configService.get<string>('GEMINI_API_KEY');
-      if (!apiKey || apiKey === 'DUMMY_KEY') {
-        return { nextAgent: 'synthesize', steps: ['supervisor_fallback'] };
-      }
+  /**
+   * Supervisor Agent (Router) Node
+   */
+  private async supervisorNode(
+    state: MultiAgentState,
+  ): Promise<Partial<MultiAgentState>> {
+    const apiKey = this.configService.get<string>('GEMINI_API_KEY');
+    if (!apiKey || apiKey === 'DUMMY_KEY') {
+      return { nextAgent: 'synthesize', steps: ['supervisor_fallback'] };
+    }
 
-      const prompt = `You are a Supervisor Agent routing queries to specialist agents.
+    const prompt = `You are a Supervisor Agent routing queries to specialist agents.
 We have:
 - A "Document Specialist" agent (who retrieves raw text passages).
 - A "Graph Specialist" agent (who retrieves knowledge graph relationships).
@@ -74,108 +77,117 @@ Output ONLY one of these strings: "doc_worker", "graph_worker", or "synthesize".
 
 Next Agent:`;
 
-      const response = await this.llm.invoke(prompt);
-      const decision = response.content.toString().trim().toLowerCase();
+    const response = await this.llm.invoke(prompt);
+    const decision = response.content.toString().trim().toLowerCase();
 
-      let nextAgent = 'synthesize';
-      if (decision.includes('doc')) nextAgent = 'doc_worker';
-      else if (decision.includes('graph')) nextAgent = 'graph_worker';
+    let nextAgent = 'synthesize';
+    if (decision.includes('doc')) nextAgent = 'doc_worker';
+    else if (decision.includes('graph')) nextAgent = 'graph_worker';
 
-      // Avoid infinite routing loops
-      if (
-        state.steps.includes('doc_worker_run') &&
-        nextAgent === 'doc_worker'
-      ) {
-        nextAgent = 'synthesize';
-      }
-      if (
-        state.steps.includes('graph_worker_run') &&
-        nextAgent === 'graph_worker'
-      ) {
-        nextAgent = 'synthesize';
-      }
+    // Avoid infinite routing loops
+    if (state.steps.includes('doc_worker_run') && nextAgent === 'doc_worker') {
+      nextAgent = 'synthesize';
+    }
+    if (
+      state.steps.includes('graph_worker_run') &&
+      nextAgent === 'graph_worker'
+    ) {
+      nextAgent = 'synthesize';
+    }
 
-      this.logger.log(`Supervisor routing to: ${nextAgent}`);
-      return {
-        nextAgent,
-        steps: ['supervisor_route'],
-      };
+    this.logger.log(`Supervisor routing to: ${nextAgent}`);
+    return {
+      nextAgent,
+      steps: ['supervisor_route'],
     };
+  }
 
-    // 2. Document Specialist Worker
-    const documentWorkerNode = async (state: MultiAgentState) => {
-      this.logger.log(
-        'Document Specialist Agent retrieving vector/hybrid facts...',
-      );
-      const optimized = await this.geminiProcessor.rewriteQuery(state.query);
-      const embedding = await this.geminiProcessor.generateEmbedding(optimized);
+  /**
+   * Document Specialist Worker Node
+   */
+  private async documentWorkerNode(
+    state: MultiAgentState,
+  ): Promise<Partial<MultiAgentState>> {
+    this.logger.log(
+      'Document Specialist Agent retrieving vector/hybrid facts...',
+    );
+    const optimized = await this.geminiProcessor.rewriteQuery(state.query);
+    const embedding = await this.geminiProcessor.generateEmbedding(optimized);
 
-      const retrieved = await this.documentChunkRepository.hybridSearch(
-        embedding,
+    const retrieved = await this.documentChunkRepository.hybridSearch(
+      embedding,
+      optimized,
+      10,
+    );
+
+    // Relevance score and Rerank chunks
+    const scored: { content: string; score: number }[] = [];
+    for (const chunk of retrieved) {
+      const score = await this.geminiProcessor.scoreRelevance(
         optimized,
-        10,
+        chunk.content,
       );
+      scored.push({ content: chunk.content, score });
+    }
 
-      // Relevance score and Rerank chunks
-      const scored: { content: string; score: number }[] = [];
-      for (const chunk of retrieved) {
-        const score = await this.geminiProcessor.scoreRelevance(
-          optimized,
-          chunk.content,
-        );
-        scored.push({ content: chunk.content, score });
-      }
+    scored.sort((a, b) => b.score - a.score);
+    const docContext = scored
+      .slice(0, 3)
+      .map((c) => c.content)
+      .join('\n\n---\n\n');
 
-      scored.sort((a, b) => b.score - a.score);
-      const docContext = scored
-        .slice(0, 3)
-        .map((c) => c.content)
-        .join('\n\n---\n\n');
-
-      return {
-        optimizedQuery: optimized,
-        documentContext: docContext,
-        nextAgent: 'supervisor',
-        steps: ['doc_worker_run'],
-      };
+    return {
+      optimizedQuery: optimized,
+      documentContext: docContext,
+      nextAgent: 'supervisor',
+      steps: ['doc_worker_run'],
     };
+  }
 
-    // 3. Graph Specialist Worker
-    const graphWorkerNode = async (state: MultiAgentState) => {
-      this.logger.log(
-        'Graph Specialist Agent retrieving relational graph facts...',
-      );
-      const graphFacts = await this.graphProcessor.searchGraph(state.query);
+  /**
+   * Graph Specialist Worker Node
+   */
+  private async graphWorkerNode(
+    state: MultiAgentState,
+  ): Promise<Partial<MultiAgentState>> {
+    this.logger.log(
+      'Graph Specialist Agent retrieving relational graph facts...',
+    );
+    const graphFacts = await this.graphProcessor.searchGraph(state.query);
 
-      return {
-        graphContext: graphFacts,
-        nextAgent: 'supervisor',
-        steps: ['graph_worker_run'],
-      };
+    return {
+      graphContext: graphFacts,
+      nextAgent: 'supervisor',
+      steps: ['graph_worker_run'],
     };
+  }
 
-    // 4. Responder/Synthesizer Agent
-    const synthesizerNode = async (state: MultiAgentState) => {
-      this.logger.log('Synthesizer Agent compiling final response...');
-      const combinedContext = [
-        state.documentContext &&
-          `--- Document Context ---\n${state.documentContext}`,
-        state.graphContext &&
-          `--- Knowledge Graph Context ---\n${state.graphContext}`,
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+  /**
+   * Responder/Synthesizer Agent Node
+   */
+  private async synthesizerNode(
+    state: MultiAgentState,
+  ): Promise<Partial<MultiAgentState>> {
+    this.logger.log('Synthesizer Agent compiling final response...');
+    const combinedContext = [
+      state.documentContext &&
+        `--- Document Context ---\n${state.documentContext}`,
+      state.graphContext &&
+        `--- Knowledge Graph Context ---\n${state.graphContext}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
-      if (!combinedContext.trim()) {
-        return {
-          answer:
-            'I cannot find enough facts in the documents or knowledge graph to answer the query.',
-          nextAgent: 'end',
-          steps: ['synthesizer_run_empty'],
-        };
-      }
+    if (!combinedContext.trim()) {
+      return {
+        answer:
+          'I cannot find enough facts in the documents or knowledge graph to answer the query.',
+        nextAgent: 'end',
+        steps: ['synthesizer_run_empty'],
+      };
+    }
 
-      const prompt = `You are a Synthesizer Agent. Given the retrieved information below, write a comprehensive, accurate answer to the user's query.
+    const prompt = `You are a Synthesizer Agent. Given the retrieved information below, write a comprehensive, accurate answer to the user's query.
 
 Context facts:
 ${combinedContext}
@@ -183,21 +195,27 @@ ${combinedContext}
 Question: ${state.query}
 Answer:`;
 
-      const response = await this.llm.invoke(prompt);
-      return {
-        answer: response.content.toString(),
-        nextAgent: 'end',
-        steps: ['synthesizer_run'],
-      };
+    const response = await this.llm.invoke(prompt);
+    return {
+      answer: response.content.toString(),
+      nextAgent: 'end',
+      steps: ['synthesizer_run'],
     };
+  }
 
-    // 5. Connect node graphs via conditional edges
-    const routingFunction = (state: MultiAgentState) => {
-      if (state.nextAgent === 'doc_worker') return 'doc_worker';
-      if (state.nextAgent === 'graph_worker') return 'graph_worker';
-      return 'synthesize';
-    };
+  /**
+   * LangGraph Edge Routing Function
+   */
+  private routingFunction(state: MultiAgentState): string {
+    if (state.nextAgent === 'doc_worker') return 'doc_worker';
+    if (state.nextAgent === 'graph_worker') return 'graph_worker';
+    return 'synthesize';
+  }
 
+  /**
+   * Builds the LangGraph Multi-Agent topology
+   */
+  private setupMultiAgentGraph() {
     this.agentGraph = new StateGraph<MultiAgentState>({
       channels: {
         query: null,
@@ -221,13 +239,13 @@ Answer:`;
         answer: null,
       },
     })
-      .addNode('supervisor', supervisorNode)
-      .addNode('doc_worker', documentWorkerNode)
-      .addNode('graph_worker', graphWorkerNode)
-      .addNode('synthesize', synthesizerNode)
+      .addNode('supervisor', this.supervisorNode.bind(this))
+      .addNode('doc_worker', this.documentWorkerNode.bind(this))
+      .addNode('graph_worker', this.graphWorkerNode.bind(this))
+      .addNode('synthesize', this.synthesizerNode.bind(this))
 
       .addEdge(START, 'supervisor')
-      .addConditionalEdges('supervisor', routingFunction, {
+      .addConditionalEdges('supervisor', this.routingFunction.bind(this), {
         doc_worker: 'doc_worker',
         graph_worker: 'graph_worker',
         synthesize: 'synthesize',
