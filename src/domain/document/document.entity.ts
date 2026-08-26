@@ -1,26 +1,32 @@
-import { defineEntity, p } from '@mikro-orm/core';
+import { defineEntity, OptionalProps, p } from '@mikro-orm/core';
 import { randomUUID } from 'crypto';
 
-const DocumentSchema = defineEntity({
+export class Document {
+  [OptionalProps]?: 'uuid' | 'created_at' | 'updated_at';
+  id!: bigint;
+  uuid: string = randomUUID();
+  name!: string;
+  url!: string;
+  created_at: Date = new Date();
+  updated_at: Date = new Date();
+  deleted_at?: Date;
+}
+
+const DocumentSchema = defineEntity<Document>({
   name: 'document',
+  class: Document,
   properties: {
     id: p.bigint().autoincrement().primary(),
     uuid: p.uuid().unique().onCreate(randomUUID),
     name: p.string(),
     url: p.text(),
-    created_at: {
-      type: 'datetime',
-      columnType: 'timestamptz',
-      onCreate: () => new Date(),
-    },
-    updated_at: {
-      type: 'datetime',
-      columnType: 'timestamptz',
-      onUpdate: () => new Date(),
-    },
-    deleted_at: { type: 'datetime', columnType: 'timestamptz', nullable: true },
+    created_at: p.datetime().onCreate(() => new Date()),
+    updated_at: p
+      .datetime()
+      .onCreate(() => new Date())
+      .onUpdate(() => new Date()),
+    deleted_at: p.datetime().nullable(),
   },
 });
 
-export class Document extends DocumentSchema.class {}
 DocumentSchema.setClass(Document);
