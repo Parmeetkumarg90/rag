@@ -12,6 +12,9 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
+    "up": "npx mikro-orm migration:up",
+    "down": "npx mikro-orm migration:down",
+    "down:all": "npx mikro-orm migration:down --all",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test": "jest",
     "test:watch": "jest --watch",
@@ -22,6 +25,7 @@
   "dependencies": {
     "@mikro-orm/core": "^7.1.13",
     "@mikro-orm/migrations": "^7.1.13",
+    "@mikro-orm/nestjs": "^7.0.2",
     "@mikro-orm/postgresql": "^7.1.13",
     "@mikro-orm/seeder": "^7.1.13",
     "@nestjs/common": "^11.2.1",

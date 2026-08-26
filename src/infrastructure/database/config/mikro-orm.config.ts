@@ -22,6 +22,7 @@ const getConfig = (): Options => {
     host: configService.get<string>('DB_HOST'),
     migrations: {
       path: 'dist/infrastructure/database/migrations',
+      pathTs: 'src/infrastructure/database/migrations',
     },
     seeder: {
       path: 'dist/infrastructure/database/seeders',
