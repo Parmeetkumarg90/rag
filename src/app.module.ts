@@ -1,11 +1,11 @@
+import { MikroOrmModule } from '@mikro-orm/nestjs';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { MikroOrmModule } from '@mikro-orm/nestjs';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
-import mikroormConfig from './infrastructure/database/config/mikro-orm.config';
-import { UploadModule } from './feature/upload/upload.module';
-import { AskModule } from './feature/ask/ask.module';
+import { RagModule } from './modules/rag/rag.module';
+import mikroormConfig from './modules/shared/infrastructure/database/config/mikro-orm.config';
+import { SharedModule } from './modules/shared/shared.module';
 
 @Module({
   imports: [
@@ -13,8 +13,8 @@ import { AskModule } from './feature/ask/ask.module';
       isGlobal: true,
     }),
     MikroOrmModule.forRoot(mikroormConfig),
-    UploadModule,
-    AskModule,
+    SharedModule,
+    RagModule,
   ],
   controllers: [AppController],
   providers: [AppService],
